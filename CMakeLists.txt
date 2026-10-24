@@ -1,11 +1,19 @@
 cmake_minimum_required(VERSION 3.13)
 
-if(NOT DEFINED ENV{PICO_SDK_PATH})
-    message(FATAL_ERROR "Please create environment variable PICO_SDK_PATH and specify path to pico_sdk.")
+# SDK lookup order: -DPICO_SDK_PATH, then the pico-sdk submodule, then $ENV{PICO_SDK_PATH}
+if(NOT PICO_SDK_PATH)
+    if(EXISTS ${CMAKE_CURRENT_LIST_DIR}/pico-sdk/pico_sdk_init.cmake)
+        set(PICO_SDK_PATH ${CMAKE_CURRENT_LIST_DIR}/pico-sdk)
+    elseif(DEFINED ENV{PICO_SDK_PATH})
+        set(PICO_SDK_PATH $ENV{PICO_SDK_PATH})
+    else()
+        message(FATAL_ERROR "pico-sdk not found. Run 'git submodule update --init --recursive' or set PICO_SDK_PATH.")
+    endif()
 endif()
+message(STATUS "Using pico-sdk: ${PICO_SDK_PATH}")
 
 # initialize the SDK directly
-include($ENV{PICO_SDK_PATH}/pico_sdk_init.cmake)
+include(${PICO_SDK_PATH}/pico_sdk_init.cmake)
 
 project(main)
 
