@@ -60,7 +60,10 @@ pico-sdk 2.2.0 comes as a submodule. If you cloned without `--recursive`, run
 pass `-DPICO_SDK_PATH=...` to cmake. `$PICO_SDK_PATH` from the environment is
 used only when the submodule is not checked out.
 
-To use a prebuilt picotool instead of building it, set `PICO_TOOL_PATH`.
+picotool 2.2.0 (needed to produce the `.uf2`) is also a submodule. If no
+installed picotool is found, it is built from that submodule on the first build,
+so no network access is needed. To use a prebuilt picotool, set
+`PICO_TOOL_PATH` to its directory.
 
 ## Flashing
 
@@ -81,3 +84,4 @@ make run     # flash, then open the USB console in putty
 | `network/`       | Wi-Fi AP, DHCP, DNS and HTTP server; web page in `http_server/assets/` |
 | `cli/`, `commands/` | USB command line                              |
 | `pico-sdk/`      | Raspberry Pi Pico SDK (submodule)                |
+| `picotool/`      | picotool sources (submodule)                     |

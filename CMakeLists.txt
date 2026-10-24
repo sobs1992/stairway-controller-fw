@@ -12,6 +12,12 @@ if(NOT PICO_SDK_PATH)
 endif()
 message(STATUS "Using pico-sdk: ${PICO_SDK_PATH}")
 
+# If no installed picotool is found (-Dpicotool_DIR or system), the SDK builds it from git.
+# Point it at the picotool submodule instead of GitHub so the build works offline.
+if(NOT PICOTOOL_GIT_REPOSITORY_URL AND EXISTS ${CMAKE_CURRENT_LIST_DIR}/picotool/CMakeLists.txt)
+    set(PICOTOOL_GIT_REPOSITORY_URL ${CMAKE_CURRENT_LIST_DIR}/picotool)
+endif()
+
 # initialize the SDK directly
 include(${PICO_SDK_PATH}/pico_sdk_init.cmake)
 
