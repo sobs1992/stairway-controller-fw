@@ -43,6 +43,24 @@ The access point is enabled by default:
 A short press on BOOTSEL turns the access point on or off. The on-board LED
 shows its state and blinks when a sensor reports an error.
 
+### Sensor view
+
+The page can show what a rangefinder sees and set its region of interest (ROI):
+the part of the 16x16 SPAD array the sensor measures with. This needs sensor
+board firmware with ROI support; older boards keep working, only without the view.
+
+| Request                     | Description                                                       |
+|-----------------------------|-------------------------------------------------------------------|
+| `GET /api/roi`              | ROI of the four sensors: `{"roi":[{"valid","w","h","cx","cy"}, ...]}` |
+| `POST /api/roi`             | `{"sensor":0..3,"w":4..16,"h":4..16,"cx":0..15,"cy":0..15}`, stored on the board |
+| `GET /api/scan?sensor=N`    | Starts or keeps a scan; `{"active","cols","rows","frame","roi","dist":[...]}` |
+| `POST /api/scan_stop`       | Stops the scan                                                    |
+
+Sensors are numbered as on the page: 0, 1 – top board, 2, 3 – bottom board
+(after the "swap" settings). A scan moves a window of the working ROI size over
+the array and measures each position; while it runs, that board does not detect
+people. It stops by itself 5 s after the last `GET /api/scan`.
+
 ## Building
 
 Requirements: `cmake`, `make`, `arm-none-eabi-gcc` and

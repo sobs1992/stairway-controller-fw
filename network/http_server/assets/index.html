@@ -456,6 +456,14 @@
                 bottom: 20px;
             }
         }
+        .view-note { color:#6c86a3; font-size:0.75rem; line-height:1.4; margin:10px 0; }
+        .view-wrap { display:flex; flex-direction:column; align-items:center; gap:10px; }
+        .view-wrap canvas { width:100%; max-width:320px; background:#0a0f1e; border-radius:16px; border:1px solid #2a3550; }
+        #view_grid { cursor:crosshair; touch-action:manipulation; }
+        .view-state { text-align:center; color:#8e9db5; font-size:0.8rem; margin-top:8px; }
+        .view-flags { display:flex; flex-wrap:wrap; gap:8px 18px; justify-content:center; margin-top:10px; }
+        .view-chk { display:flex; align-items:center; gap:6px; text-transform:none; font-size:0.8rem; margin:0; cursor:pointer; }
+        .view-chk input { width:18px; height:18px; padding:0; margin:0; accent-color:#00d2ff; }
     </style>
 </head>
 <body>
@@ -588,6 +596,58 @@
                     <span>🔄 Поменять местами датчики A и B</span>
                     <input type="checkbox" id="sensor_up_swap">
                 </label>
+            </div>
+        </div>
+
+        <div class="card" id="viewCard">
+            <div class="card-header"><h2>👁️ Вид датчика</h2></div>
+            <label class="toggle-switch">
+                <span>Показывать, что видит датчик</span>
+                <input type="checkbox" id="view_on">
+            </label>
+            <div id="viewBody" style="display:none; margin-top:14px;">
+                <div class="setting-row">
+                    <div class="setting-item">
+                        <label>Датчик</label>
+                        <select id="view_sensor">
+                            <option value="0">0 — Верх A</option>
+                            <option value="1">1 — Верх B</option>
+                            <option value="2">2 — Низ A</option>
+                            <option value="3">3 — Низ B</option>
+                        </select>
+                    </div>
+                    <div class="setting-item">
+                        <div class="label-with-unit"><span>Порог «ближе фона»</span><span class="unit">мм</span></div>
+                        <input type="number" id="view_thr" min="10" max="2000" step="10" value="150">
+                    </div>
+                </div>
+                <p class="view-note">Пока идёт просмотр, плата этого датчика не считает людей. Окно размера ROI проходит по матрице 16×16 с шагом 4; при ROI 16×16 зона одна — для картинки уменьшите ROI (8×8 → 3×3 зоны, 4×4 → 4×4 зоны).</p>
+                <div class="view-wrap">
+                    <canvas id="view_grid" width="320" height="320"></canvas>
+                    <canvas id="view_fan" width="320" height="170"></canvas>
+                </div>
+                <div class="view-state" id="view_state">—</div>
+                <div class="view-flags">
+                    <label class="view-chk"><input type="checkbox" id="view_flip_h"> Зеркало ↔</label>
+                    <label class="view-chk"><input type="checkbox" id="view_flip_v"> Зеркало ↕</label>
+                    <label class="view-chk"><input type="checkbox" id="view_swap"> Повернуть 90°</label>
+                </div>
+                <div class="action-row" style="margin:12px 0;">
+                    <button type="button" id="view_bg" class="btn-outline">📌 Запомнить фон</button>
+                    <button type="button" id="view_bg_clear" class="btn-outline">✖ Забыть фон</button>
+                </div>
+                <h3 style="color:#ffaa66; margin:8px 0 10px;">Рабочая зона (ROI)</h3>
+                <p class="view-note">Клик по картинке — новый центр (пунктир). Размер 4…16 SPAD; меньше окно — уже луч, но слабее сигнал.</p>
+                <div class="setting-row">
+                    <div class="setting-item"><label>Ширина</label><input type="number" id="roi_w" min="4" max="16"></div>
+                    <div class="setting-item"><label>Высота</label><input type="number" id="roi_h" min="4" max="16"></div>
+                    <div class="setting-item"><label>Центр X</label><input type="number" id="roi_cx" min="0" max="15"></div>
+                    <div class="setting-item"><label>Центр Y</label><input type="number" id="roi_cy" min="0" max="15"></div>
+                </div>
+                <div class="action-row" style="margin-top:12px;">
+                    <button type="button" id="roi_apply">✔ Применить ROI</button>
+                    <button type="button" id="roi_full" class="btn-outline">⬜ Всё поле</button>
+                </div>
             </div>
         </div>
 
@@ -1019,6 +1079,291 @@
     document.getElementById('use_emergency').addEventListener('change',(e)=>{
         document.getElementById('standbySettings').style.opacity = e.target.checked ? '1' : '0.4';
     });
+
+    /* ---------- Вид датчика ----------
+     * Плата прогоняет окно размера рабочего ROI по матрице SPAD 16x16 и отдаёт дистанцию
+     * каждой позиции. Позиции окна считаются так же, как в прошивке датчика (scan_axis). */
+    const GRID = 16, SCAN_STEP = 4, NO_TARGET = 4000, FOV_DEG = 27;
+    const view = { timer: null, busy: false, data: null, pending: null, bg: {}, lastFrame: -1, frameTs: 0 };
+
+    function scanAxis(size) {
+        const out = [], last = GRID - size;
+        for (let p = 0; p < last; p += SCAN_STEP) out.push(p);
+        out.push(last);
+        return out;
+    }
+    // Окно ROI в координатах SPAD: левый верхний угол и размер (как rangefinder_roi_from_origin)
+    function roiRect(r) {
+        return { x: r.cx - Math.floor(r.w / 2), y: r.cy - Math.floor((r.h - 1) / 2), w: r.w, h: r.h };
+    }
+    function viewSensor() { return parseInt(document.getElementById('view_sensor').value); }
+    function orientKey() { return `stairwayView${viewSensor()}`; }
+    function orient() {
+        return {
+            fh: document.getElementById('view_flip_h').checked,
+            fv: document.getElementById('view_flip_v').checked,
+            sw: document.getElementById('view_swap').checked
+        };
+    }
+    // SPAD (x, y) -> экран (u, v), обе в долях матрицы 0..16
+    function toScreen(x, y, o) {
+        let u = o.sw ? y : x, v = o.sw ? x : y;
+        if (o.fh) u = GRID - u;
+        if (o.fv) v = GRID - v;
+        return [u, v];
+    }
+    function toSpad(u, v, o) {
+        if (o.fh) u = GRID - u;
+        if (o.fv) v = GRID - v;
+        return o.sw ? [v, u] : [u, v];
+    }
+    function loadOrient() {
+        const o = JSON.parse(localStorage.getItem(orientKey()) || '{}');
+        document.getElementById('view_flip_h').checked = !!o.fh;
+        document.getElementById('view_flip_v').checked = !!o.fv;
+        document.getElementById('view_swap').checked = !!o.sw;
+    }
+    function distColor(d, closer) {
+        if (d >= NO_TARGET) return '#141b2b';
+        const k = Math.max(0, Math.min(1, 1 - d / 2500)); // ближе -> ярче
+        if (closer) return `rgba(255,${Math.round(120 - 60 * k)},60,${0.35 + 0.65 * k})`;
+        return `rgba(0,210,255,${0.12 + 0.75 * k})`;
+    }
+
+    function drawGrid() {
+        const cv = document.getElementById('view_grid'), ctx = cv.getContext('2d');
+        const S = cv.width / GRID, o = orient(), d = view.data;
+        ctx.clearRect(0, 0, cv.width, cv.height);
+        const zones = [];
+        if (d && d.active && d.cols && d.rows && d.roi.valid) {
+            const xs = scanAxis(d.roi.w), ys = scanAxis(d.roi.h);
+            const bg = view.bg[viewSensor()], thr = parseInt(document.getElementById('view_thr').value) || 150;
+            const useBg = bg && bg.cols === d.cols && bg.rows === d.rows;
+            if (xs.length === d.cols && ys.length === d.rows) {
+                for (let r = 0; r < d.rows; r++) for (let c = 0; c < d.cols; c++) {
+                    const i = r * d.cols + c, dist = d.dist[i];
+                    const closer = useBg && dist < NO_TARGET && dist < bg.dist[i] - thr;
+                    zones.push({ x: xs[c] + d.roi.w / 2, y: ys[r] + d.roi.h / 2, dist, closer });
+                }
+            }
+        }
+        // Каждая клетка SPAD окрашивается по ближайшему центру зоны: зоны перекрываются, так картинка честнее
+        for (let y = 0; y < GRID; y++) for (let x = 0; x < GRID; x++) {
+            let best = null, bd = 1e9;
+            for (const z of zones) {
+                const dd = (z.x - x - 0.5) ** 2 + (z.y - y - 0.5) ** 2;
+                if (dd < bd) { bd = dd; best = z; }
+            }
+            const [u, v] = toScreen(x + 0.5, y + 0.5, o);
+            ctx.fillStyle = best ? distColor(best.dist, best.closer) : '#141b2b';
+            ctx.fillRect((u - 0.5) * S + 0.5, (v - 0.5) * S + 0.5, S - 1, S - 1);
+        }
+        ctx.font = `bold ${zones.length > 9 ? 11 : 14}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        for (const z of zones) {
+            const [u, v] = toScreen(z.x, z.y, o);
+            ctx.fillStyle = z.closer ? '#fff' : '#eef5ff';
+            ctx.fillText(z.dist >= NO_TARGET ? '—' : z.dist, u * S, v * S);
+        }
+        const rect = (r, color, dash) => {
+            const a = roiRect(r), p0 = toScreen(a.x, a.y, o), p1 = toScreen(a.x + a.w, a.y + a.h, o);
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 2;
+            ctx.setLineDash(dash);
+            ctx.strokeRect(Math.min(p0[0], p1[0]) * S + 1, Math.min(p0[1], p1[1]) * S + 1,
+                           Math.abs(p1[0] - p0[0]) * S - 2, Math.abs(p1[1] - p0[1]) * S - 2);
+            ctx.setLineDash([]);
+        };
+        if (d && d.roi.valid) rect(d.roi, '#ffaa66', []);
+        if (view.pending) rect(view.pending, '#ffffff', [5, 4]);
+        // метка начала координат SPAD (0,0), чтобы было видно действие зеркал
+        const [ou, ov] = toScreen(0.5, 0.5, o);
+        ctx.fillStyle = '#ffaa66';
+        ctx.beginPath();
+        ctx.arc(ou * S, ov * S, 3, 0, 2 * Math.PI);
+        ctx.fill();
+        drawFan(zones, o);
+    }
+
+    // Вид сверху: по экранной горизонтали угол луча, радиус — ближайшая дистанция в этом столбце
+    function drawFan(zones, o) {
+        const cv = document.getElementById('view_fan'), ctx = cv.getContext('2d');
+        const W = cv.width, H = cv.height, cx = W / 2, cy = H - 10, R = H - 20, maxD = 1500, K = 2.5; // угол растянут xK для наглядности
+        ctx.clearRect(0, 0, W, H);
+        const ang = u => (u - GRID / 2) * FOV_DEG / GRID * Math.PI / 180;
+        const half = FOV_DEG / 2 * Math.PI / 180;
+        ctx.strokeStyle = '#2a3550';
+        ctx.fillStyle = '#4a5a7a';
+        ctx.font = '10px sans-serif';
+        ctx.textAlign = 'left';
+        for (const m of [250, 500, 1000, 1500]) {
+            const rr = R * m / maxD;
+            ctx.beginPath();
+            ctx.arc(cx, cy, rr, -Math.PI / 2 - half * K, -Math.PI / 2 + half * K);
+            ctx.stroke();
+            ctx.fillText(m, cx + rr * Math.sin(half * K) + 3, cy - rr * Math.cos(half * K));
+        }
+        // столбцы экрана: зоны с одинаковой экранной u
+        const cols = {};
+        for (const z of zones) {
+            const [u] = toScreen(z.x, z.y, o);
+            const k = u.toFixed(2);
+            if (!cols[k]) cols[k] = { u, dist: z.dist, closer: z.closer };
+            else { cols[k].dist = Math.min(cols[k].dist, z.dist); cols[k].closer ||= z.closer; }
+        }
+        const list = Object.values(cols).sort((a, b) => a.u - b.u);
+        const wHalf = list.length > 1 ? (list[1].u - list[0].u) / 2 : GRID / 2;
+        for (const c of list) {
+            const rr = R * Math.min(c.dist, maxD) / maxD;
+            const a0 = ang(c.u - wHalf) * K, a1 = ang(c.u + wHalf) * K;
+            ctx.fillStyle = distColor(c.dist, c.closer);
+            ctx.beginPath();
+            ctx.moveTo(cx, cy);
+            ctx.arc(cx, cy, rr, -Math.PI / 2 + a0, -Math.PI / 2 + a1);
+            ctx.closePath();
+            ctx.fill();
+        }
+        ctx.fillStyle = '#ffaa66';
+        ctx.fillRect(cx - 6, cy - 3, 12, 6);
+        ctx.fillStyle = '#4a5a7a';
+        ctx.fillText(`по горизонтали картинки, угол ×${K}, мм`, 6, 12);
+    }
+
+    function fillRoiInputs(r) {
+        if (!r || !r.valid) return;
+        document.getElementById('roi_w').value = r.w;
+        document.getElementById('roi_h').value = r.h;
+        document.getElementById('roi_cx').value = r.cx;
+        document.getElementById('roi_cy').value = r.cy;
+    }
+    function roiFromInputs() {
+        const g = id => parseInt(document.getElementById(id).value);
+        const r = { w: g('roi_w'), h: g('roi_h'), cx: g('roi_cx'), cy: g('roi_cy') };
+        if ([r.w, r.h, r.cx, r.cy].some(isNaN)) return null;
+        r.w = Math.max(4, Math.min(16, r.w));
+        r.h = Math.max(4, Math.min(16, r.h));
+        // как rangefinder_roi_normalize: окно целиком внутри матрицы
+        const x0 = Math.max(0, Math.min(GRID - r.w, r.cx - Math.floor(r.w / 2)));
+        const y0 = Math.max(0, Math.min(GRID - r.h, r.cy - Math.floor((r.h - 1) / 2)));
+        r.cx = x0 + Math.floor(r.w / 2);
+        r.cy = y0 + Math.floor((r.h - 1) / 2);
+        return r;
+    }
+    function updatePending() {
+        const r = roiFromInputs(), cur = view.data && view.data.roi;
+        view.pending = (r && !(cur && cur.valid && r.w === cur.w && r.h === cur.h && r.cx === cur.cx && r.cy === cur.cy)) ? r : null;
+        drawGrid();
+    }
+
+    async function pollScan() {
+        if (view.busy) return;
+        view.busy = true;
+        const st = document.getElementById('view_state'), sensor = viewSensor();
+        try {
+            const resp = await fetch(`${PICO_URL}/api/scan?sensor=${sensor}&t=${Date.now()}`);
+            const d = await resp.json();
+            if (sensor !== viewSensor() || !document.getElementById('view_on').checked) return;
+            if (!resp.ok || d.roi === undefined) {
+                st.textContent = 'Нет данных: плата без поддержки ROI или нет связи';
+                view.data = null;
+            } else {
+                const first = !view.data || view.data.sensor !== d.sensor;
+                view.data = d;
+                if (first) { fillRoiInputs(d.roi); view.pending = null; }
+                if (d.frame !== view.lastFrame) { view.lastFrame = d.frame; view.frameTs = Date.now(); }
+                const age = ((Date.now() - view.frameTs) / 1000).toFixed(0);
+                st.textContent = !d.active ? 'Запуск сканирования…'
+                    : `Зон ${d.cols}×${d.rows}, кадр ${d.frame}` + (age > 3 ? ` (не обновлялся ${age} с)` : '')
+                    + (view.bg[sensor] ? ' · фон запомнен' : '');
+            }
+        } catch (e) {
+            st.textContent = 'Ошибка связи';
+        } finally {
+            view.busy = false;
+        }
+        drawGrid();
+    }
+
+    function viewStart() {
+        if (view.timer) return;
+        view.data = null;
+        view.lastFrame = -1;
+        pollScan();
+        view.timer = setInterval(pollScan, 500);
+    }
+    function viewStop(keepalive = false) {
+        if (!view.timer) return;
+        clearInterval(view.timer);
+        view.timer = null;
+        // Плата и сама вернётся к работе через 5 с без запросов, это просто быстрее
+        fetch(`${PICO_URL}/api/scan_stop`, { method: 'POST', keepalive }).catch(() => {});
+    }
+
+    document.getElementById('view_on').addEventListener('change', e => {
+        document.getElementById('viewBody').style.display = e.target.checked ? 'block' : 'none';
+        if (e.target.checked) { loadOrient(); viewStart(); } else viewStop();
+    });
+    document.getElementById('view_sensor').addEventListener('change', () => {
+        loadOrient();
+        view.data = null;
+        view.pending = null;
+        view.lastFrame = -1;
+        drawGrid();
+    });
+    ['view_flip_h', 'view_flip_v', 'view_swap'].forEach(id => document.getElementById(id).addEventListener('change', () => {
+        localStorage.setItem(orientKey(), JSON.stringify(orient()));
+        drawGrid();
+    }));
+    document.getElementById('view_thr').addEventListener('input', drawGrid);
+    ['roi_w', 'roi_h', 'roi_cx', 'roi_cy'].forEach(id => document.getElementById(id).addEventListener('input', updatePending));
+    document.getElementById('view_bg').addEventListener('click', () => {
+        const d = view.data;
+        if (!d || !d.active) { showStatus('Нет кадра для фона', 'error'); return; }
+        view.bg[viewSensor()] = { cols: d.cols, rows: d.rows, dist: d.dist.slice() };
+        showStatus('Фон запомнен: уберите ногу и смотрите, что подсветится');
+        drawGrid();
+    });
+    document.getElementById('view_bg_clear').addEventListener('click', () => {
+        delete view.bg[viewSensor()];
+        drawGrid();
+    });
+    document.getElementById('view_grid').addEventListener('click', e => {
+        const cv = e.currentTarget, b = cv.getBoundingClientRect();
+        const u = (e.clientX - b.left) / b.width * GRID, v = (e.clientY - b.top) / b.height * GRID;
+        const [x, y] = toSpad(u, v, orient());
+        document.getElementById('roi_cx').value = Math.max(0, Math.min(15, Math.floor(x)));
+        document.getElementById('roi_cy').value = Math.max(0, Math.min(15, Math.floor(y)));
+        updatePending();
+    });
+    document.getElementById('roi_full').addEventListener('click', () => {
+        fillRoiInputs({ valid: true, w: 16, h: 16, cx: 8, cy: 7 });
+        updatePending();
+    });
+    document.getElementById('roi_apply').addEventListener('click', async () => {
+        const r = roiFromInputs();
+        if (!r) { showStatus('Заполните размер и центр', 'error'); return; }
+        try {
+            const resp = await fetch(`${PICO_URL}/api/roi`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sensor: viewSensor(), ...r })
+            });
+            const res = await resp.json();
+            if (!resp.ok || res.status !== 'ok') throw new Error();
+            fillRoiInputs({ valid: true, ...r });
+            view.pending = null;
+            delete view.bg[viewSensor()]; // зоны сменились, старый фон не подходит
+            showStatus('ROI сохранён на плате');
+        } catch (e) {
+            showStatus('Не удалось применить ROI (плата без поддержки или нет связи)', 'error');
+        }
+    });
+    document.addEventListener('visibilitychange', () => {
+        if (!document.getElementById('view_on').checked) return;
+        if (document.hidden) viewStop(); else viewStart();
+    });
+    window.addEventListener('pagehide', () => viewStop(true));
 
     document.addEventListener('DOMContentLoaded',()=>{
         loadSettings();

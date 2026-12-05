@@ -43,6 +43,7 @@ add_executable(main
     network/http_server/http_server.c
     network/http_server/content.c
     network/http_server/settings.c
+    network/http_server/sensors_view.c
 )
 
 target_compile_options(main PRIVATE -Wall -Werror)
