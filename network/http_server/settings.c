@@ -140,6 +140,17 @@ static ErrCode json_parse_uint(const char *val, uint32_t max, uint32_t *out) {
     return err;
 }
 
+ErrCode json_get_uint(const char *json, const char *key, uint32_t max, uint32_t *out) {
+    ErrCode err = ERR_SUCCESS;
+    RETURN_IF_COND((json == NULL) || (key == NULL) || (out == NULL), ERR_PARAM_IS_NULL);
+
+    const char *val = json_find_value(json, key);
+    RETURN_IF_COND(val == NULL, ERR_PARAM_INVALID);
+    RETURN_IF_ERROR(json_parse_uint(val, max, out));
+
+    return err;
+}
+
 // Appends string with JSON escaping
 static ErrCode json_append_string(char *buf, uint32_t buf_size, uint32_t *pos, const char *str) {
     ErrCode err = ERR_SUCCESS;

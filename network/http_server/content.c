@@ -5,7 +5,9 @@
 #include <string.h>
 #include <inttypes.h>
 #include "settings.h"
+#include "sensors_view.h"
 #include "api/settings_api.h"
+#include "api/stairway_sensors.h"
 
 #define PRINT_REQUEST 0
 
@@ -126,6 +128,39 @@ static ErrCode prepare_json_settings(ContentResponse *response) {
     return err;
 }
 
+// Value of "name=value" among the GET parameters, or NULL
+static const char *get_param(const ContentGetRequest *request, const char *name) {
+    size_t len = strlen(name);
+    for (uint32_t i = 0; i < request->params_n; i++) {
+        if ((strncmp(request->params[i], name, len) == 0) && (request->params[i][len] == '=')) {
+            return request->params[i] + len + 1;
+        }
+    }
+    return NULL;
+}
+
+static ErrCode prepare_json_roi(ContentResponse *response) {
+    ErrCode err = ERR_SUCCESS;
+    char json_buf[JSON_BUF_SIZE_MAX] = {0};
+
+    RETURN_IF_ERROR(get_roi_json(json_buf, sizeof(json_buf)));
+    RETURN_IF_ERROR(set_body_copy(response, json_buf, strlen(json_buf)));
+
+    return err;
+}
+
+static ErrCode prepare_json_scan(const ContentGetRequest *request, ContentResponse *response) {
+    ErrCode err = ERR_SUCCESS;
+    char json_buf[JSON_BUF_SIZE_MAX] = {0};
+
+    const char *sensor = get_param(request, "sensor");
+    RETURN_IF_COND((sensor == NULL) || (sensor[0] < '0') || (sensor[0] > '9'), ERR_PARAM_INVALID);
+    RETURN_IF_ERROR(get_scan_json(strtoul(sensor, NULL, 10), json_buf, sizeof(json_buf)));
+    RETURN_IF_ERROR(set_body_copy(response, json_buf, strlen(json_buf)));
+
+    return err;
+}
+
 ErrCode get_content(ip_addr_t *gw, ContentGetRequest *request, ContentResponse *response) {
     ErrCode err = ERR_SUCCESS;
 
@@ -152,6 +187,15 @@ ErrCode get_content(ip_addr_t *gw, ContentGetRequest *request, ContentResponse *
     } else if (strcmp(request->request, "/api/settings") == 0) {
         TO_EXIT_IF_ERROR(prepare_json_settings(response));
         TO_EXIT_IF_ERROR(set_header(response, 200, "OK", CONTENT_TYPE_JSON));
+    } else if (strcmp(request->request, "/api/roi") == 0) {
+        TO_EXIT_IF_ERROR(prepare_json_roi(response));
+        TO_EXIT_IF_ERROR(set_header(response, 200, "OK", CONTENT_TYPE_JSON));
+    } else if (strcmp(request->request, "/api/scan") == 0) {
+        if (prepare_json_scan(request, response) == ERR_SUCCESS) {
+            TO_EXIT_IF_ERROR(set_header(response, 200, "OK", CONTENT_TYPE_JSON));
+        } else {
+            TO_EXIT_IF_ERROR(set_json_status(response, false));
+        }
     } else {
         // Captive portal: any other page (generate_204, hotspot-detect.html, connecttest.txt, ...) goes to index
         TO_EXIT_IF_ERROR(set_redirect(response, gw));
@@ -180,6 +224,10 @@ ErrCode post_content(ip_addr_t *gw, ContentPostRequest *request, ContentResponse
 
     if (strcmp(request->request, "/api/settings") == 0) {
         TO_EXIT_IF_ERROR(set_json_status(response, set_settings_json(request->body) == ERR_SUCCESS));
+    } else if (strcmp(request->request, "/api/roi") == 0) {
+        TO_EXIT_IF_ERROR(set_json_status(response, set_roi_json(request->body) == ERR_SUCCESS));
+    } else if (strcmp(request->request, "/api/scan_stop") == 0) {
+        TO_EXIT_IF_ERROR(set_json_status(response, stairway_sensors_scan_stop() == ERR_SUCCESS));
     } else if (strcmp(request->request, "/api/test_on") == 0) {
         status_get()->test_mode = true;
         TO_EXIT_IF_ERROR(set_json_status(response, true));
